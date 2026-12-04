@@ -18,7 +18,7 @@
 #include "strata/quant/dot.hpp"
 #include "strata/quant/fp16.hpp"
 
-enum PT { PQ8_0, PQ4_K, PQ5_K, PQ6_K, PIQ4_XS, PIQ3_XXS, PQ5_1 };
+enum PT { PQ8_0, PQ4_K, PQ5_K, PQ6_K, PIQ4_XS, PIQ3_XXS, PQ5_1, PQ5_0 };
 
 struct ProbeType {
     std::string name;

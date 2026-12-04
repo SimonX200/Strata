@@ -239,6 +239,36 @@ inline __m256i iq4_xs_lanes(const uint8_t* xb, const uint8_t* aq) {
     return _mm256_add_epi32(s0, s1);
 }
 
+// ============================================================================================================================================
+// Q5_0 x Q8_0 : 22-byte blocks: d half, qh[4] (the fifth bit of each of the 32 values), qs[16] (two values per byte), activation 34-byte q8_0
+// ============================================================================================================================================
+// the fifth bit of every element as 0x00 / 0xff bytes: the byte that holds element e's bit is spread to e's own byte, then one bit test
+inline __m256i q5_0_fifth_bits(uint32_t qh) {
+    const __m256i shuf = _mm256_set_epi64x(0x0303030303030303, 0x0202020202020202, 0x0101010101010101, 0x0000000000000000);
+    const __m256i bit = _mm256_set1_epi64x(0x7fbfdfeff7fbfdfe);
+    return _mm256_cmpeq_epi8(_mm256_or_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int)qh), shuf), bit), _mm256_set1_epi8((char)0xff));
+}
+
+// the eight int32 lanes of a block, byte for byte the plain kernel's: nib + 16 * bit - 16 as int8, |value| against the activation signed by value
+inline __m256i q5_0_lanes(const uint8_t* xb, const uint8_t* yb) {
+    const __m256i v = _mm256_or_si256(bytes_from_nibbles_32(xb + 6),
+                                      _mm256_andnot_si256(q5_0_fifth_bits(ld32(xb + 2)), _mm256_set1_epi8((char)0xF0)));
+    return _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(v, v), _mm256_sign_epi8(ld256(yb + 2), v)), _mm256_set1_epi16(1));
+}
+
+// four blocks' eight fp16 scales as four float products in memory.  The plain kernel builds every block's scale on its own
+// (vpinsrw -> vcvtph2ps -> vmulss -> vbroadcastss, ~15 cycles in front of the one fused multiply-add that may not move); gathered as
+// vectors, four halves at a time, each block's scale is one vbroadcastss off the accumulator's chain instead of a chain of its own.
+inline void q5_0_scales(const uint8_t* xb, const uint8_t* yb, float* D) {
+    __m128i xd = _mm_setzero_si128(), yd = _mm_setzero_si128();
+    D2_UNROLL4
+    for (int k = 0; k < 4; ++k) {
+        xd = _mm_insert_epi16(xd, (short)ld16(xb + 22 * k), k);
+        yd = _mm_insert_epi16(yd, (short)ld16(yb + 34 * k), k);
+    }
+    _mm_storeu_ps(D, _mm_mul_ps(_mm_cvtph_ps(xd), _mm_cvtph_ps(yd)));
+}
+
 }  // namespace d2_
 
 // ============================================================================================================================================
@@ -424,6 +454,33 @@ void dot_iq3_xxs_q8_K_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RE
     *s = d2_::tree8(acc);
 }
 
+void dot_q5_0_q8_0_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx, const void* STRATA_RESTRICT vy) {
+    assert(n % QK8_0 == 0);
+    const uint8_t* x = (const uint8_t*)vx;
+    const uint8_t* y = (const uint8_t*)vy;
+    const int nb = n / QK8_0;
+    __m256 acc = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 4 <= nb; i += 4) {
+        const uint8_t* xb = x + (size_t)i * 22;
+        const uint8_t* yb = y + (size_t)i * 34;
+        d2_::prefetch2(xb + 4 * 22);   // the weights stream, the activation (4.3 KB at n=4096) is L1-resident already
+        alignas(16) float D[4];
+        d2_::q5_0_scales(xb, yb, D);
+        // one fused multiply-add per block, in block order: the accumulator chain stays the plain kernel's, so stays bit-identical
+        acc = d2_::acc_step(acc, D[0], d2_::q5_0_lanes(xb, yb));
+        acc = d2_::acc_step(acc, D[1], d2_::q5_0_lanes(xb + 22, yb + 34));
+        acc = d2_::acc_step(acc, D[2], d2_::q5_0_lanes(xb + 44, yb + 68));
+        acc = d2_::acc_step(acc, D[3], d2_::q5_0_lanes(xb + 66, yb + 102));
+    }
+    for (; i < nb; ++i) {
+        const uint8_t* xb = x + (size_t)i * 22;
+        const uint8_t* yb = y + (size_t)i * 34;
+        acc = d2_::acc_step(acc, h2f(d2_::ld16(xb)) * h2f(d2_::ld16(yb)), d2_::q5_0_lanes(xb, yb));
+    }
+    *s = d2_::tree8(acc);
+}
+
 }  // namespace avx2
 
 namespace {
@@ -435,7 +492,7 @@ namespace {
 const DotKernel kTable[] = {
     ENTRY(Q4_0, Q8_0, q4_0_q8_0),
     ENTRY(Q4_1, Q8_1, q4_1_q8_1),
-    ENTRY(Q5_0, Q8_0, q5_0_q8_0),
+    ENTRY_OPT(Q5_0, Q8_0, q5_0_q8_0),   // four blocks per step, the scales as vector gathers: the same bits, the plain kernel's scalar scale chain gone
     ENTRY(Q5_1, Q8_1, q5_1_q8_1),
     ENTRY(Q8_0, Q8_0, q8_0_q8_0),   // the plain kernel: the optimised one measures at the same latency floor (measured), so no slowdown risk
     ENTRY(IQ4_NL, Q8_0, iq4_nl_q8_0),
