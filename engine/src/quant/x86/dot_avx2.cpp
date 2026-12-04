@@ -259,14 +259,33 @@ inline __m256i q5_0_lanes(const uint8_t* xb, const uint8_t* yb) {
 // four blocks' eight fp16 scales as four float products in memory.  The plain kernel builds every block's scale on its own
 // (vpinsrw -> vcvtph2ps -> vmulss -> vbroadcastss, ~15 cycles in front of the one fused multiply-add that may not move); gathered as
 // vectors, four halves at a time, each block's scale is one vbroadcastss off the accumulator's chain instead of a chain of its own.
-inline void q5_0_scales(const uint8_t* xb, const uint8_t* yb, float* D) {
-    __m128i xd = _mm_setzero_si128(), yd = _mm_setzero_si128();
+// four blocks' worth of fp16 scale pairs, gathered and multiplied as vectors.  The plain kernels build every block's
+// scale on its own (two vcvtph2ps, a vmulss and a vbroadcastss in front of the one fused multiply-add that may not
+// move); here the same products come out of one vector multiply per four blocks, and the block only broadcasts its own.
+inline void scales4(const uint8_t* xp, size_t xstride, const uint8_t* yp, size_t ystride, float* D) {
+    __m128i xh = _mm_setzero_si128(), yh = _mm_setzero_si128();
     D2_UNROLL4
     for (int k = 0; k < 4; ++k) {
-        xd = _mm_insert_epi16(xd, (short)ld16(xb + 22 * k), k);
-        yd = _mm_insert_epi16(yd, (short)ld16(yb + 34 * k), k);
+        xh = _mm_insert_epi16(xh, (short)ld16(xp + (size_t)k * xstride), k);
+        yh = _mm_insert_epi16(yh, (short)ld16(yp + (size_t)k * ystride), k);
     }
-    _mm_storeu_ps(D, _mm_mul_ps(_mm_cvtph_ps(xd), _mm_cvtph_ps(yd)));
+    _mm_storeu_ps(D, _mm_mul_ps(_mm_cvtph_ps(xh), _mm_cvtph_ps(yh)));
+}
+
+inline void q5_0_scales(const uint8_t* xb, const uint8_t* yb, float* D) { scales4(xb, 22, yb, 34, D); }
+
+// ============================================================================================================================================
+// IQ4_NL x Q8_0 : 18-byte blocks: d half, qs[16] (two 4-bit indices into kvalues_iq4nl per byte), activation 34-byte q8_0
+// ============================================================================================================================================
+// the block's int32 lanes: byte for byte the plain kernel's decode (low nibbles into the first 16 elements, high nibbles
+// into the rest, table values through vpshufb) and the same mul_add_epi8 / madd by 1
+inline __m256i iq4_nl_lanes(const uint8_t* xb, const uint8_t* yb) {
+    const __m128i values128 = _mm_loadu_si128((const __m128i*)kvalues_iq4nl);
+    const __m128i m4b = _mm_set1_epi8(0x0f);
+    const __m128i q = _mm_loadu_si128((const __m128i*)(xb + 2));
+    const __m256i q4b = _mm256_set_m128i(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q, 4), m4b)),
+                                         _mm_shuffle_epi8(values128, _mm_and_si128(q, m4b)));
+    return _mm256_madd_epi16(mul_add_epi8(q4b, ld256(yb + 2)), _mm256_set1_epi16(1));
 }
 
 }  // namespace d2_
@@ -481,6 +500,48 @@ void dot_q5_0_q8_0_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTR
     *s = d2_::tree8(acc);
 }
 
+void dot_iq4_nl_q8_0_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx, const void* STRATA_RESTRICT vy) {
+    assert(n % QK4_NL == 0);
+    const uint8_t* x = (const uint8_t*)vx;
+    const uint8_t* y = (const uint8_t*)vy;
+    const int nb = n / QK4_NL;
+    __m256 a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps();
+    int ib = 0;
+    for (; ib + 4 <= nb; ib += 4) {
+        const uint8_t* xb = x + (size_t)ib * 18;
+        const uint8_t* yb = y + (size_t)ib * 34;
+        d2_::prefetch2(xb + 8 * 18);
+        alignas(16) float D[4];
+        d2_::scales4(xb, 18, yb, 34, D);
+        // two chains, even blocks in a1 and odd ones in a2: the plain kernel's, here with two of its pairs per step
+        a1 = d2_::acc_step(a1, D[0], d2_::iq4_nl_lanes(xb, yb));
+        a2 = d2_::acc_step(a2, D[1], d2_::iq4_nl_lanes(xb + 18, yb + 34));
+        a1 = d2_::acc_step(a1, D[2], d2_::iq4_nl_lanes(xb + 36, yb + 68));
+        a2 = d2_::acc_step(a2, D[3], d2_::iq4_nl_lanes(xb + 54, yb + 102));
+    }
+    for (; ib + 1 < nb; ib += 2) {
+        const uint8_t* xb = x + (size_t)ib * 18;
+        const uint8_t* yb = y + (size_t)ib * 34;
+        a1 = d2_::acc_step(a1, h2f(d2_::ld16(xb)) * h2f(d2_::ld16(yb)), d2_::iq4_nl_lanes(xb, yb));
+        a2 = d2_::acc_step(a2, h2f(d2_::ld16(xb + 18)) * h2f(d2_::ld16(yb + 34)), d2_::iq4_nl_lanes(xb + 18, yb + 34));
+    }
+    float sumf = d2_::tree8(_mm256_add_ps(a1, a2));
+    for (; ib < nb; ++ib) {   // the odd block: the plain kernel's scalar tail, multiply and add deliberately unfused (see x86_dots.inc)
+        const uint8_t* xb = x + (size_t)ib * 18;
+        const uint8_t* yb = y + (size_t)ib * 34;
+        const float d = h2f(d2_::ld16(yb)) * h2f(d2_::ld16(xb));
+        const int8_t* q8 = (const int8_t*)(yb + 2);
+        const uint8_t* qs = xb + 2;
+        int sumi1 = 0, sumi2 = 0;
+        for (int j = 0; j < QK4_NL / 2; ++j) {
+            sumi1 += q8[j] * kvalues_iq4nl[qs[j] & 0xf];
+            sumi2 += q8[j + QK4_NL / 2] * kvalues_iq4nl[qs[j] >> 4];
+        }
+        { float t = d * (float)(sumi1 + sumi2); STRATA_NOFUSE(t); sumf += t; }
+    }
+    *s = sumf;
+}
+
 }  // namespace avx2
 
 namespace {
@@ -495,14 +556,14 @@ const DotKernel kTable[] = {
     ENTRY_OPT(Q5_0, Q8_0, q5_0_q8_0),   // four blocks per step, the scales as vector gathers: the same bits, the plain kernel's scalar scale chain gone
     ENTRY(Q5_1, Q8_1, q5_1_q8_1),
     ENTRY(Q8_0, Q8_0, q8_0_q8_0),   // the plain kernel: the optimised one measures at the same latency floor (measured), so no slowdown risk
-    ENTRY(IQ4_NL, Q8_0, iq4_nl_q8_0),
+    ENTRY(IQ4_NL, Q8_0, iq4_nl_q8_0),   // the plain kernel: the gathered-scale form measures a tie (0.4%, three cores on the 7Y43), same bits, so keep the one that does less work
     ENTRY(MXFP4, Q8_0, mxfp4_q8_0),
     ENTRY(NVFP4, Q8_0, nvfp4_q8_0),
     ENTRY(Q2_K, Q8_K, q2_K_q8_K),
     ENTRY(Q3_K, Q8_K, q3_K_q8_K),
     ENTRY(Q4_K, Q8_K, q4_K_q8_K),   // the plain kernel: the optimised one measures 3.5% (EPYC 7Y43) to 3.7% (5950X) slower here, same bits (dot_avx2_verify, quant_parity)
     ENTRY_OPT(Q5_K, Q8_K, q5_K_q8_K),
-    ENTRY(Q6_K, Q8_K, q6_K_q8_K),   // same: plain is 4.1-4.2% ahead of the optimised form on both AVX2-only boxes
+    ENTRY(Q6_K, Q8_K, q6_K_q8_K),   // same: plain is 3.2% ahead on the 7Y43 (three cores, interleaved A/B) and 4.1% on the 5950X
     ENTRY(IQ1_S, Q8_K, iq1_s_q8_K),
     ENTRY(IQ1_M, Q8_K, iq1_m_q8_K),
     ENTRY(IQ2_XXS, Q8_K, iq2_xxs_q8_K),
@@ -510,7 +571,7 @@ const DotKernel kTable[] = {
     ENTRY(IQ2_S, Q8_K, iq2_s_q8_K),
     ENTRY_OPT(IQ3_XXS, Q8_K, iq3_xxs_q8_K),
     ENTRY(IQ3_S, Q8_K, iq3_s_q8_K),
-    ENTRY(IQ4_XS, Q8_K, iq4_xs_q8_K),   // and again: the plain kernel is 5.8% ahead on a 5950X and on the 7Y43; the optimised one stays the x4 kernel's oracle
+    ENTRY(IQ4_XS, Q8_K, iq4_xs_q8_K),   // and again: plain is 6.0% ahead on the 7Y43 and 5.8% on the 5950X; the optimised one stays the x4 kernel's oracle
     {generic::dot_q2_0_q8_0_generic, Type::Q2_0, Type::Q8_0, Arith::Avx2, Isa::Scalar, "avx2_q2_0_generic"},
 };
 
