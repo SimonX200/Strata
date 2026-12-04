@@ -18,7 +18,7 @@
 #include "strata/quant/dot.hpp"
 #include "strata/quant/fp16.hpp"
 
-enum PT { PQ8_0, PQ4_K, PQ5_K, PQ6_K, PIQ4_XS, PIQ3_XXS, PQ5_1, PQ5_0 };
+enum PT { PQ8_0, PQ4_K, PQ5_K, PQ6_K, PIQ4_XS, PIQ3_XXS, PQ5_1, PQ5_0, PIQ4_NL };
 
 struct ProbeType {
     std::string name;
@@ -69,7 +69,7 @@ struct ProbeRow {
     ProbeRow(const ProbeType& ty, int n) : t(ty), nb(n), w((size_t)n * ty.wbytes, 0), a((size_t)n * ty.abytes, 0), sub_scale((size_t)n * 16, 0) {}
     uint8_t* wb(int b) { return &w[(size_t)b * t.wbytes]; }
     uint8_t* ab(int b) { return &a[(size_t)b * t.abytes]; }
-    bool is_k() const { return t.pt != PQ8_0 && t.pt != PQ5_1; }
+    bool is_k() const { return t.pt != PQ8_0 && t.pt != PQ5_1 && t.pt != PQ5_0 && t.pt != PIQ4_NL; }
     bool zero_bsums = false;   // keep the bsums field at 0 (the kernel reads it separately from qs): isolates the products from the bias / min terms
     float act_d(int b) {
         if (!is_k()) return strata::quant::fp16_to_fp32(get_half(ab(b)));
