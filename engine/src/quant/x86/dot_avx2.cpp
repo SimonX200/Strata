@@ -500,9 +500,9 @@ const DotKernel kTable[] = {
     ENTRY(NVFP4, Q8_0, nvfp4_q8_0),
     ENTRY(Q2_K, Q8_K, q2_K_q8_K),
     ENTRY(Q3_K, Q8_K, q3_K_q8_K),
-    ENTRY_OPT(Q4_K, Q8_K, q4_K_q8_K),
+    ENTRY(Q4_K, Q8_K, q4_K_q8_K),   // the plain kernel: the optimised one measures 3.5% (EPYC 7Y43) to 3.7% (5950X) slower here, same bits (dot_avx2_verify, quant_parity)
     ENTRY_OPT(Q5_K, Q8_K, q5_K_q8_K),
-    ENTRY_OPT(Q6_K, Q8_K, q6_K_q8_K),
+    ENTRY(Q6_K, Q8_K, q6_K_q8_K),   // same: plain is 4.1-4.2% ahead of the optimised form on both AVX2-only boxes
     ENTRY(IQ1_S, Q8_K, iq1_s_q8_K),
     ENTRY(IQ1_M, Q8_K, iq1_m_q8_K),
     ENTRY(IQ2_XXS, Q8_K, iq2_xxs_q8_K),
@@ -510,7 +510,7 @@ const DotKernel kTable[] = {
     ENTRY(IQ2_S, Q8_K, iq2_s_q8_K),
     ENTRY_OPT(IQ3_XXS, Q8_K, iq3_xxs_q8_K),
     ENTRY(IQ3_S, Q8_K, iq3_s_q8_K),
-    ENTRY_OPT(IQ4_XS, Q8_K, iq4_xs_q8_K),
+    ENTRY(IQ4_XS, Q8_K, iq4_xs_q8_K),   // and again: the plain kernel is 5.8% ahead on a 5950X and on the 7Y43; the optimised one stays the x4 kernel's oracle
     {generic::dot_q2_0_q8_0_generic, Type::Q2_0, Type::Q8_0, Arith::Avx2, Isa::Scalar, "avx2_q2_0_generic"},
 };
 
