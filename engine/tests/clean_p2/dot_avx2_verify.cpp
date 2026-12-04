@@ -26,7 +26,7 @@ namespace strata::quant::avx2 {
 #define DECL(N)                                                                                                         \
     void dot_##N(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);                                                        \
     void dot_##N##_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);
-DECL(q8_0_q8_0) DECL(q4_K_q8_K) DECL(q5_K_q8_K) DECL(q6_K_q8_K) DECL(iq3_xxs_q8_K) DECL(iq4_xs_q8_K)
+DECL(q8_0_q8_0) DECL(q4_K_q8_K) DECL(q5_K_q8_K) DECL(q6_K_q8_K) DECL(iq3_xxs_q8_K) DECL(iq4_xs_q8_K) DECL(q5_0_q8_0)
 void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_q4_K_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_iq4_xs_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
     using namespace strata::quant::avx2;
     const T types[] = {
         {"q8_0", PQ8_0, 34, 34, 32, dot_q8_0_q8_0, dot_q8_0_q8_0_opt, dot_q8_0_q8_0_x4_avx2},
+        {"q5_0", PQ5_0, 22, 34, 32, dot_q5_0_q8_0, dot_q5_0_q8_0_opt, nullptr},
         {"q4_K", PQ4_K, 144, 292, 256, dot_q4_K_q8_K, dot_q4_K_q8_K_opt, dot_q4_K_q8_K_x4_avx2},
         {"q5_K", PQ5_K, 176, 292, 256, dot_q5_K_q8_K, dot_q5_K_q8_K_opt, nullptr},
         {"q6_K", PQ6_K, 210, 292, 256, dot_q6_K_q8_K, dot_q6_K_q8_K_opt, nullptr},
@@ -82,7 +83,7 @@ int main(int argc, char** argv) {
                     if (t.pt == PQ4_K || t.pt == PQ5_K) put_half(p + 2, special_half(rng));
                 }
             // activation
-            const bool real = (it & 1) == 0 && t.pt != PQ8_0;
+            const bool real = (it & 1) == 0 && t.pt != PQ8_0 && t.pt != PQ5_0;
             if (real) {
                 std::vector<float> x(n);
                 std::normal_distribution<float> nd(0.f, (rng() % 4 == 0) ? 1e-3f : 1.f);
@@ -91,7 +92,7 @@ int main(int argc, char** argv) {
             } else {
                 for (int b = 0; b < nb; ++b) {
                     uint8_t* p = &a[(size_t)b * t.ab];
-                    if (t.pt == PQ8_0) {
+                    if (t.pt == PQ8_0 || t.pt == PQ5_0) {
                         put_half(p, special_half(rng));
                         for (int i = 0; i < 32; ++i) p[2 + i] = (style == 3) ? 0x80 : (uint8_t)rng();
                     } else {
@@ -124,7 +125,7 @@ int main(int argc, char** argv) {
                 }
             }
             // float64 sanity: |opt - V| <= 2^-20 * sum |terms|, V from the exact integer lanes (types with a lane model)
-            if (t.pt != PQ8_0 && real) {
+            if (t.pt != PQ8_0 && t.pt != PQ5_0 && real) {
                 ProbeType pt{t.name, t.pt, strata::quant::Type::Q8_0, t.elems, t.wb, t.ab};
                 ProbeRow row(pt, nb);
                 std::memcpy(row.w.data(), w.data(), (size_t)nb * t.wb);

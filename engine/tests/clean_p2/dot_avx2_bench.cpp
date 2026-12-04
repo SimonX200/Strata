@@ -22,7 +22,7 @@ namespace strata::quant::avx2 {
 #define DECL(N)                                                                  \
     void dot_##N(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);                 \
     void dot_##N##_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);
-DECL(q8_0_q8_0) DECL(q4_K_q8_K) DECL(q5_K_q8_K) DECL(q6_K_q8_K) DECL(iq3_xxs_q8_K) DECL(iq4_xs_q8_K)
+DECL(q8_0_q8_0) DECL(q4_K_q8_K) DECL(q5_K_q8_K) DECL(q6_K_q8_K) DECL(iq3_xxs_q8_K) DECL(iq4_xs_q8_K) DECL(q5_0_q8_0)
 void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_q4_K_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_iq4_xs_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
@@ -40,6 +40,7 @@ int main(int argc, char** argv) {
     using namespace strata::quant::avx2;
     struct T { const char* name; int wb, ab, elems; Fn plain, opt; Fn4 x4; bool k; } types[] = {
         {"q8_0", 34, 34, 32, dot_q8_0_q8_0, dot_q8_0_q8_0_opt, dot_q8_0_q8_0_x4_avx2, false},
+        {"q5_0", 22, 34, 32, dot_q5_0_q8_0, dot_q5_0_q8_0_opt, nullptr, false},
         {"q4_K", 144, 292, 256, dot_q4_K_q8_K, dot_q4_K_q8_K_opt, dot_q4_K_q8_K_x4_avx2, true},
         {"q5_K", 176, 292, 256, dot_q5_K_q8_K, dot_q5_K_q8_K_opt, nullptr, true},
         {"q6_K", 210, 292, 256, dot_q6_K_q8_K, dot_q6_K_q8_K_opt, nullptr, true},
