@@ -19,6 +19,9 @@
 //     wraps; that is part of the bits and is kept (Q8_0, IQ4_XS, IQ3_XXS).  Q6_K / Q4_K / Q5_K weights are unsigned and have no such effect.
 // The float chain acc = fma(D, lanes, acc) is sequential per row (it is the contract); the integer work of a block does not depend on it, so the
 // blocks' integer parts overlap in the out-of-order core.
+// A scale the plain kernel builds with scalar reads stays cheapest built the same way: gathering those values into a vector and broadcasting them back
+// from memory (alignas + _mm_store + _mm256_set1_epi16 of a memory operand) costs more than the scalar reads it replaces - that form put IQ4_XS
+// 5.8-6.0 % behind the plain kernel on both AVX2-only CPUs, and the identical unpacking without it is 8.2-8.8 % ahead of it (iq4_xs_lanes).
 // Compiled with AVX2 + FMA + F16C only (no EVEX / ZMM instruction), MSVC-compatible intrinsics only.
 #include "tier_common.hpp"
 
@@ -205,7 +208,11 @@ inline __m256i q6_K_lanes(const uint8_t* xb, const uint8_t* yb) {
 // ============================================================================================================================================
 // IQ4_XS x Q8_K : 136-byte blocks: d half, scales_h u16, scales_l[4], qs[128]
 // ============================================================================================================================================
-// the eight group scales (ls - 32) as int16
+// the eight group scales (ls - 32) as int16, gathered in registers.  Kept because it is the form that was
+// measured against: with these eight values written to memory and broadcast back, IQ4_XS ran 5.8 % (5950X)
+// to 6.0 % (7Y43) SLOWER than the plain kernel; reading the same values as the plain kernel reads them, the
+// identical unpacking is 8.2-8.8 % FASTER (see iq4_xs_lanes).  The store/broadcast round trip, not the
+// vectorised nibble unpacking, was the cost - so this helper is off the hot path and stays as the oracle.
 inline __m128i iq4_xs_scales(const uint8_t* xb) {
     const __m256i lo = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32((int)ld32(xb + 4)), _mm256_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28)), _mm256_set1_epi32(15));
     const __m256i hi = _mm256_slli_epi32(_mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32((int)ld16(xb + 2)), _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14)),
@@ -223,18 +230,23 @@ inline __m256i iq4_group(__m256i kv, const uint8_t* ay, __m256i scale16) {
 inline __m256i iq4_xs_lanes(const uint8_t* xb, const uint8_t* aq) {
     const __m256i table = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)kvalues_iq4nl));
     const __m256i lowmask = _mm256_set1_epi8(0x0f);
-    alignas(16) int16_t ls[8];
-    _mm_store_si128((__m128i*)ls, iq4_xs_scales(xb));
+    uint16_t sh = ld16(xb + 2);        // scales_h: the top two bits of each of the eight group scales
+    const uint8_t* sl = xb + 4;        // scales_l[4]: two group scales per byte
     __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
     D2_UNROLL4
     for (int k = 0; k < 4; ++k) {   // two groups per step: groups 2k and 2k + 1 share one 32-byte load
+        // the two scales exactly as the plain kernel reads them (int arithmetic, truncated to int16) - the
+        // gathered form in iq4_xs_scales() computes the same eight values as one vector
+        const int16_t ls1 = ((sl[k] & 0xf) | ((sh << 4) & 0x30)) - 32;
+        const int16_t ls2 = ((sl[k] >>  4) | ((sh << 2) & 0x30)) - 32;
+        sh >>= 4;
         const __m256i raw = ld256(xb + 8 + 32 * k);
         const __m256i lo = _mm256_shuffle_epi8(table, _mm256_and_si256(raw, lowmask));                     // low nibbles: elements 0..15 of groups 2k | 2k+1
         const __m256i hi = _mm256_shuffle_epi8(table, _mm256_and_si256(_mm256_srli_epi16(raw, 4), lowmask)); // high nibbles: elements 16..31
         const __m256i kv0 = _mm256_permute2x128_si256(lo, hi, 0x20);   // group 2k
         const __m256i kv1 = _mm256_permute2x128_si256(lo, hi, 0x31);   // group 2k + 1
-        s0 = _mm256_add_epi32(s0, iq4_group(kv0, aq + 64 * k, _mm256_set1_epi16(ls[2 * k])));
-        s1 = _mm256_add_epi32(s1, iq4_group(kv1, aq + 64 * k + 32, _mm256_set1_epi16(ls[2 * k + 1])));
+        s0 = _mm256_add_epi32(s0, iq4_group(kv0, aq + 64 * k, _mm256_set1_epi16(ls1)));
+        s1 = _mm256_add_epi32(s1, iq4_group(kv1, aq + 64 * k + 32, _mm256_set1_epi16(ls2)));
     }
     return _mm256_add_epi32(s0, s1);
 }
@@ -571,7 +583,7 @@ const DotKernel kTable[] = {
     ENTRY(IQ2_S, Q8_K, iq2_s_q8_K),
     ENTRY_OPT(IQ3_XXS, Q8_K, iq3_xxs_q8_K),
     ENTRY(IQ3_S, Q8_K, iq3_s_q8_K),
-    ENTRY(IQ4_XS, Q8_K, iq4_xs_q8_K),   // and again: plain is 6.0% ahead on the 7Y43 and 5.8% on the 5950X; the optimised one stays the x4 kernel's oracle
+    ENTRY_OPT(IQ4_XS, Q8_K, iq4_xs_q8_K),   // the optimised form, now that it reads the group scales as the plain kernel does: 8.2-8.8% ahead of plain (it was 5.8-6.0% behind while it gathered them through memory)
     {generic::dot_q2_0_q8_0_generic, Type::Q2_0, Type::Q8_0, Arith::Avx2, Isa::Scalar, "avx2_q2_0_generic"},
 };
 
