@@ -16,6 +16,10 @@
 cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "the oldest macOS the binaries run on")
 project(strata_vision C CXX)
+# the build tag of the engine build this encoder was made with (-DSTRATA_VERSION_SUFFIX=+<name>,
+# engine/CMakeLists.txt): `strata-vision --version` then names the same measurement series the engine does.
+set(STRATA_VERSION_SUFFIX "" CACHE STRING "extra marker inside the version strings (e.g. +avx2-impl-2); empty = unchanged")
+add_compile_definitions(STRATA_VISION_TAG="${STRATA_VERSION_SUFFIX}")
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../../engine/cmake/strata_symbols.cmake)   # -DSTRATA_KEEP_SYMBOLS=ON: host debug information, same machine code
 
 if(DEFINED CACHE{GGML_CCACHE})

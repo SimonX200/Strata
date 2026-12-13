@@ -73,14 +73,17 @@ int main(int argc, char** argv) {
             if (t == "mtmd") std::fprintf(stderr, "strata-vision: --tower mtmd is no longer read; Strata's picture reader runs\n");
         }
         else if (a == "--version") {
+#ifndef STRATA_VISION_TAG
+#define STRATA_VISION_TAG ""      // -DSTRATA_VERSION_SUFFIX=+<name> (tools/vision/CMakeLists.txt)
+#endif
 #ifdef STRATA_VISION_HIP
-            std::printf("strata-vision hip (GPU architectures: %s)\n", STRATA_VISION_HIP_ARCHS);
+            std::printf("strata-vision%s hip (GPU architectures: %s)\n", STRATA_VISION_TAG, STRATA_VISION_HIP_ARCHS);
 #elif defined(STRATA_VISION_METAL)
-            std::printf("strata-vision metal\n");
+            std::printf("strata-vision%s metal\n", STRATA_VISION_TAG);
 #elif defined(STRATA_VISION_SYCL)
-            std::printf("strata-vision sycl (Intel GPU)\n");
+            std::printf("strata-vision%s sycl (Intel GPU)\n", STRATA_VISION_TAG);
 #else
-            std::printf("strata-vision\n");
+            std::printf("strata-vision%s\n", STRATA_VISION_TAG);
 #endif
             return 0;
         }

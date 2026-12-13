@@ -36,7 +36,12 @@ if(STRATA_ENABLE_SYCL)
   add_subdirectory(sycl)
   return()
 endif()
-add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
+# A measurement build can mark itself inside its own version string: -DSTRATA_VERSION_SUFFIX=+<name> puts it in
+# STRATA_VERSION, so `strata --version`, the start line and the engine= field of /metrics all say WHICH build is
+# running.  Empty (the default) leaves the version exactly as the release stamped it - the suffix is build
+# metadata, and everything that parses a version here reads digits (setup.py's _tool_version among them).
+set(STRATA_VERSION_SUFFIX "" CACHE STRING "extra marker inside the engine version string (e.g. +avx2-impl-2); empty = the release version alone")
+add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}${STRATA_VERSION_SUFFIX}")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_symbols.cmake)   # -DSTRATA_KEEP_SYMBOLS=ON: host debug information, same machine code (release scripts keep the symbol files)
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
