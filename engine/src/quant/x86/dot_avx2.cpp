@@ -262,11 +262,15 @@ inline __m256i q5_0_fifth_bits(uint32_t qh) {
 }
 
 // the eight int32 lanes of a block, byte for byte the plain kernel's: nib + 16 * bit - 16 as int8, |value| against the activation signed by value
-inline __m256i q5_0_lanes(const uint8_t* xb, const uint8_t* yb) {
+// the fifth-bit spread and the two madds of one Q5_0 block with the activation vector already loaded: the
+// 4-row kernel reads it once for four weight rows (the sign work stays per row - it depends on the weight)
+inline __m256i q5_0_lanes_y(const uint8_t* xb, __m256i yq) {
     const __m256i v = _mm256_or_si256(bytes_from_nibbles_32(xb + 6),
                                       _mm256_andnot_si256(q5_0_fifth_bits(ld32(xb + 2)), _mm256_set1_epi8((char)0xF0)));
-    return _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(v, v), _mm256_sign_epi8(ld256(yb + 2), v)), _mm256_set1_epi16(1));
+    return _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(v, v), _mm256_sign_epi8(yq, v)), _mm256_set1_epi16(1));
 }
+
+inline __m256i q5_0_lanes(const uint8_t* xb, const uint8_t* yb) { return q5_0_lanes_y(xb, ld256(yb + 2)); }
 
 // four blocks' eight fp16 scales as four float products in memory.  The plain kernel builds every block's scale on its own
 // (vpinsrw -> vcvtph2ps -> vmulss -> vbroadcastss, ~15 cycles in front of the one fused multiply-add that may not move); gathered as
@@ -512,6 +516,29 @@ void dot_q5_0_q8_0_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTR
     *s = d2_::tree8(acc);
 }
 
+// Four Q5_0 weight rows against one activation row.  Every row keeps its own accumulator chain in block
+// order, so each of the four results is bit-for-bit what the 1x1 kernel of the same row writes; what the
+// form buys is the activation: one load of the 32 weight bytes and one load of its fp16 scale per block
+// instead of four, and four streams of weights in flight instead of one.
+void dot_q5_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w_base, size_t row_bytes, const void* STRATA_RESTRICT a) {
+    const uint8_t* y = (const uint8_t*)a;
+    const uint8_t* w0 = (const uint8_t*)w_base;
+    const int nb = n / QK8_0;
+    __m256 acc[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()};
+    for (int i = 0; i < nb; ++i) {
+        const uint8_t* yb = y + (size_t)i * 34;
+        const __m256i yq = d2_::ld256(yb + 2);
+        const float dy = h2f(d2_::ld16(yb));
+        D2_UNROLL4
+        for (int r = 0; r < 4; ++r) {
+            const uint8_t* xb = w0 + r * row_bytes + (size_t)i * 22;
+            d2_::prefetch2(xb + 2 * 22);
+            acc[r] = d2_::acc_step(acc[r], h2f(d2_::ld16(xb)) * dy, d2_::q5_0_lanes_y(xb, yq));
+        }
+    }
+    for (int r = 0; r < 4; ++r) out[r] = d2_::tree8(acc[r]);
+}
+
 void dot_iq4_nl_q8_0_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT vx, const void* STRATA_RESTRICT vy) {
     assert(n % QK4_NL == 0);
     const uint8_t* x = (const uint8_t*)vx;
@@ -589,6 +616,7 @@ const DotKernel kTable[] = {
 
 const DotX4Kernel kX4Table[] = {
     ENTRY_X4(Q8_0, Q8_0, q8_0_q8_0),
+    ENTRY_X4(Q5_0, Q8_0, q5_0_q8_0),
     ENTRY_X4(Q4_K, Q8_K, q4_K_q8_K),
     ENTRY_X4(IQ4_XS, Q8_K, iq4_xs_q8_K),
 };

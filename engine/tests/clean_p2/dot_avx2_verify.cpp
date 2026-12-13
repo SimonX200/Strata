@@ -27,6 +27,7 @@ namespace strata::quant::avx2 {
     void dot_##N(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);                                                        \
     void dot_##N##_opt(int n, float* STRATA_RESTRICT s, const void* STRATA_RESTRICT x, const void* STRATA_RESTRICT y);
 DECL(q8_0_q8_0) DECL(q4_K_q8_K) DECL(q5_K_q8_K) DECL(q6_K_q8_K) DECL(iq3_xxs_q8_K) DECL(iq4_xs_q8_K) DECL(q5_0_q8_0) DECL(iq4_nl_q8_0)
+void dot_q5_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_q8_0_q8_0_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_q4_K_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
 void dot_iq4_xs_q8_K_x4_avx2(int n, float out[4], const void* STRATA_RESTRICT w, size_t rb, const void* STRATA_RESTRICT a);
@@ -54,7 +55,7 @@ int main(int argc, char** argv) {
     using namespace strata::quant::avx2;
     const T types[] = {
         {"q8_0", PQ8_0, 34, 34, 32, dot_q8_0_q8_0, dot_q8_0_q8_0_opt, dot_q8_0_q8_0_x4_avx2},
-        {"q5_0", PQ5_0, 22, 34, 32, dot_q5_0_q8_0, dot_q5_0_q8_0_opt, nullptr},
+        {"q5_0", PQ5_0, 22, 34, 32, dot_q5_0_q8_0, dot_q5_0_q8_0_opt, dot_q5_0_q8_0_x4_avx2},
         {"iq4_nl", PIQ4_NL, 18, 34, 32, dot_iq4_nl_q8_0, dot_iq4_nl_q8_0_opt, nullptr},
         {"q4_K", PQ4_K, 144, 292, 256, dot_q4_K_q8_K, dot_q4_K_q8_K_opt, dot_q4_K_q8_K_x4_avx2},
         {"q5_K", PQ5_K, 176, 292, 256, dot_q5_K_q8_K, dot_q5_K_q8_K_opt, nullptr},
